@@ -134,6 +134,18 @@ var API = window.HYOJIN_API;
     max-width:88%;text-align:center;opacity:0;pointer-events:none;transition:opacity .18s;z-index:50}
   .toast.on{opacity:.94}
   .toast.bad{background:#b02a2a}
+
+  /* 단어시험 */
+  .wtbar{display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin-bottom:10px}
+  .wtbar label{font-size:12px;color:#667;font-weight:600;display:flex;flex-direction:column;gap:3px}
+  .wtbar select,.wtbar input,.wtrow input{font:inherit;border:1px solid #d5d8dd;border-radius:8px;padding:8px;background:#fff}
+  .wtbar input{width:76px}.wtrow{padding:12px 0;border-bottom:1px solid #eef0f3}.wtrow:last-child{border:0}
+  .wtname{font-weight:700;margin-bottom:7px}.wtinputs{display:flex;gap:6px;align-items:center}.wtinputs .wtscore{width:66px}.wtinputs .wtmemo{flex:1;min-width:0}
+  .wtpreview{margin:7px 0 3px;padding:7px 9px;background:#f4f7fb;border-radius:7px;color:#445;font-size:12.5px;word-break:break-word}
+  .wtremain{font-size:12px;color:#667}.wtremain.long{color:#b45309;font-weight:700}.wtinvalid{color:#b02a2a;font-weight:700}
+  .wtstatus{font-size:12px;margin-top:5px;color:#667}.wtstatus.ok{color:#20624a}.wtstatus.bad{color:#b02a2a}
+  .wtfoot{position:sticky;bottom:8px;padding-top:12px;background:#fff}.wtgo{width:100%;border:0;border-radius:10px;padding:13px;background:#2f6fdb;color:#fff;font:inherit;font-weight:700;cursor:pointer}.wtgo:disabled{opacity:.45;cursor:default}
+  .wfix{float:right}.wtmodal{position:fixed;inset:0;z-index:60;background:rgba(20,25,35,.45);display:flex;align-items:flex-end;justify-content:center}.wtmodalin{width:100%;max-width:720px;max-height:85vh;overflow:auto;background:#fff;border-radius:14px 14px 0 0;padding:16px}.wtmodalin h3{margin:0 0 5px}.wtmodalin p{margin:0 0 12px;color:#667;font-size:13px}.wtlist{margin:0 0 12px;padding:0;list-style:none}.wtlist li{padding:8px 0;border-bottom:1px solid #eef0f3;font-size:13px;word-break:break-word}.wtmodalbuttons{display:flex;gap:8px}.wtmodalbuttons button{flex:1;border:0;border-radius:9px;padding:12px;font:inherit;font-weight:700;cursor:pointer}.wtsend{background:#2f6fdb;color:#fff}.wtcancel{background:#eef0f4;color:#333}
 </style>
 </head>
 <body>
@@ -161,7 +173,8 @@ var API = window.HYOJIN_API;
   var CUR    = null;      // 지금 보고 있는 반
   var MONTH  = null;      // loadMonth 결과
   var YM     = null;
-  var TAB    = 'list';    // list | roster | att
+  var TAB    = 'list';    // list | roster | att | wt
+  var WT = { date: '', max: 20, data: null, timer: null, ticks: 0 };
   var DOW    = ['일','월','화','수','목','금','토'];
   var CYCLE  = ['', 'O', '영상', 'X'];
 
@@ -524,11 +537,12 @@ var API = window.HYOJIN_API;
     return '<div class="tabs">'
       + '<button class="tab' + (TAB === 'roster' ? ' on' : '') + '" data-t="roster">반별명단</button>'
       + '<button class="tab' + (TAB === 'att' ? ' on' : '') + '" data-t="att">출석부</button>'
+      + '<button class="tab' + (TAB === 'wt' ? ' on' : '') + '" data-t="wt">단어시험</button>'
       + '</div>';
   }
   function bindTabs() {
     [].forEach.call(document.querySelectorAll('.tab'), function (b) {
-      b.addEventListener('click', function () { TAB = b.getAttribute('data-t'); render(); });
+      b.addEventListener('click', function () { TAB = b.getAttribute('data-t'); if (TAB === 'wt') wtOpen(); else render(); });
     });
   }
 
@@ -623,6 +637,131 @@ var API = window.HYOJIN_API;
       });
     });
   }
+
+  /* ── 단어시험 ───────────────────────────────────────── */
+  function wtCleanName(n) { return String(n || '').replace(/\([^)]*\)\s*$/, '').trim(); }
+  /* wt 창구는 Apps Script JSONP라 불리언도 문자열일 수 있습니다. */
+  function wtYes(v) { return v === true || v === 1 || v === '1' || v === 'true' || v === 'Y'; }
+  function wtEucBytes(s) {
+    var n = 0, i, c;
+    for (i = 0; i < String(s).length; i++) { c = String(s).charCodeAt(i); n += c <= 0x7f ? 1 : 2; }
+    return n;
+  }
+  /* 서버도 최종 검사하지만, 브라우저에서 먼저 막을 수 있는 안전한 문자 집합입니다. */
+  function wtAllowed(s) { return /^[\u0020-\u007e\uac00-\ud7a3\u3131-\u318e·…“”‘’♡♥☆★※→←↑↓○●◎△▲□■]*$/.test(String(s)); }
+  /* 화면에 보여 준 문자 목록의 지문 — 서버(wtDigest_)와 똑같이 계산해서, 보여 준 것과 다른 문자가 나가지 않게 합니다 */
+  function wtDigest(list) { var t = list.join('\n'), h = 5381, i; for (i = 0; i < t.length; i++) h = ((h * 33) + t.charCodeAt(i)) % 4294967296; return String(h); }
+  function wtAverage(items) {
+    var total = 0, count = 0;
+    items.forEach(function (x) { if (x.s !== '' && x.s != null && !isNaN(+x.s)) { total += +x.s; count++; } });
+    return count ? (total / count).toFixed(1) : '';
+  }
+  function wtMessage(x, d, avg) {
+    if ((x.s === '' || x.s == null) && !x.m) return '';   // 점수도 메모도 없으면 문자를 보내지 않습니다
+    var p = d.split('-'), base = wtCleanName(x.n) + ' ' + (+p[1]) + '/' + (+p[2]);
+    if (x.s !== '' && x.s != null) base += ' 단어시험 ' + x.s + '/' + WT.max + (avg ? '(평균:' + avg + ')' : '');
+    return base + (x.m ? ' ' + x.m : '');
+  }
+  function wtDateDefault() {
+    var dates = (MONTH && MONTH.dates) || [], today = (MONTH && MONTH.today) || '';
+    for (var i = dates.length - 1; i >= 0; i--) if (dates[i] <= today) return dates[i];
+    return dates.length ? dates[0] : '';
+  }
+  function wtMarkFor(n, d) {
+    var ss = (MONTH && MONTH.students) || [];
+    for (var i = 0; i < ss.length; i++) if (ss[i].n === n) {
+      for (var j = 0; j < (ss[i].marks || []).length; j++) if (ss[i].marks[j].d === d) return ss[i].marks[j];
+    }
+    return null;
+  }
+  function wtOpen() {
+    clearInterval(WT.timer); WT.editing = false;
+    if (!MONTH) return fetchMonth();
+    if (!WT.date || (MONTH.dates || []).indexOf(WT.date) < 0) WT.date = wtDateDefault();
+    wtLoad();
+  }
+  function wtLoad() {
+    if (!WT.date) { $('body').innerHTML = tabsHtml() + '<div class="card"><div class="msg">이 달에는 수업일이 없습니다.</div></div>'; bindTabs(); return; }
+    $('body').innerHTML = tabsHtml() + '<div class="card"><div class="msg">단어시험을 불러오는 중…</div></div>'; bindTabs();
+    ask({ api:'wt_load', ab:CUR.ab, date:WT.date }, function (r) {
+      if (!r || !wtYes(r.ok)) { toast((r && r.msg) || '단어시험을 불러오지 못했습니다.', true); return render(); }
+      WT.data = r; WT.date = r.date || WT.date; if (r.max) WT.max = r.max; wtRender();
+      if (wtYes(r.sent)) wtPoll();
+    }, function (e) { toast(e.message, true); render(); });
+  }
+  function wtRows() { return (WT.data && WT.data.items) || []; }
+  function wtRender() {
+    var can = WT.data && wtYes(WT.data.canEdit), sent = WT.data && wtYes(WT.data.sent), h = tabsHtml();
+    h += '<div class="card"><div class="wtbar"><label>수업일<select id="wtdate">';
+    (MONTH.dates || []).forEach(function (d) { var a=d.split('-'); h += '<option value="'+d+'"'+(d===WT.date?' selected':'')+'>'+ (+a[1])+'/'+(+a[2])+'</option>'; });
+    h += '</select></label><label>만점<input id="wtmax" type="number" min="1" max="1000" value="'+esc(WT.max)+'"></label></div>';
+    if (!can) h += '<div class="tip">이 수업일은 수정 가능 기간이 아닙니다.</div>';
+    wtRows().forEach(function (x, i) {
+      var m = wtMarkFor(x.n, WT.date); if (m && m.out) return;
+      var score = x.s == null ? '' : x.s, memo = x.m || '', stClass = x.st === '성공' ? 'ok' : (/실패|확인불가/.test(x.st || '') ? 'bad' : '');
+      var mk = m && m.m === '영상' ? ' <span class="badge b-etc">영상</span>' : (m && m.m === 'X' ? ' <span class="badge b-un">결석</span>' : '');
+      h += '<div class="wtrow" data-wti="'+i+'"><div class="wtname">'+esc(x.n)+mk+(sent ? '<button class="mini wfix" data-fix="'+i+'">정정</button>' : '')+'</div>'
+        + '<div class="wtinputs"><input class="wtscore" inputmode="numeric" placeholder="점수" value="'+esc(score)+'" '+(!can||sent?'disabled':'')+'>'
+        + '<input class="wtmemo" maxlength="200" placeholder="메모 (선택)" value="'+esc(memo)+'" '+(!can||sent?'disabled':'')+'></div>'
+        + '<div class="wtpreview" id="wtp'+i+'"></div><div class="wtremain" id="wtr'+i+'"></div>'
+        + '<div class="wtstatus '+stClass+'">'+esc(x.st ? x.st+(x.code && x.st !== '성공' ? ' ('+x.code+')':'') + (x.kind && x.kind !== '첫발송' ? ' · '+x.kind : '') : '')+'</div></div>';
+    });
+    h += '<div class="wtfoot"><button class="wtgo" id="wtsend" '+(!can||sent?'disabled':'')+'>문자 확인 후 보내기</button></div></div>';
+    $('body').innerHTML = h; bindTabs(); wtBind(); wtRefreshPreviews();
+  }
+  function wtReadInputs() {
+    wtRows().forEach(function (x, i) { var r=document.querySelector('.wtrow[data-wti="'+i+'"]'); if (!r) return; x.s=r.querySelector('.wtscore').value.trim(); x.m=r.querySelector('.wtmemo').value.trim(); });
+  }
+  function wtRefreshPreviews() {
+    wtReadInputs(); var avg=wtAverage(wtRows());
+    wtRows().forEach(function (x, i) { var p=$('wtp'+i), r=$('wtr'+i), msg=wtMessage(x, WT.date, avg), bad=!wtAllowed(x.m), left=90-wtEucBytes(msg);
+      p.textContent=msg || '문자 안 보냄 (점수나 메모를 넣으면 보내요)'; r.textContent=bad?'메모에 보낼 수 없는 문자가 있습니다.':(!msg ? '' : (left >= 0 ? '단문 · 메모 '+Math.floor(left/2)+'자 더 쓸 수 있어요' : '장문으로 바뀌어요'));
+      r.className='wtremain '+(bad?'wtinvalid':(left<0?'long':'')); });
+  }
+  function wtValidate(x) {
+    if (x.s !== '' && (!/^\d+$/.test(x.s) || +x.s > +WT.max)) return '점수는 0부터 만점까지 정수로 입력해 주세요.';
+    if (x.m.length > 200 || /[\r\n]/.test(x.m) || !wtAllowed(x.m)) return wtCleanName(x.n)+' 학생 메모를 확인해 주세요.';
+    return '';
+  }
+  function wtSave(i) {
+    var x=wtRows()[i], why=wtValidate(x); if (why) return toast(why,true);
+    ask({api:'wt_save',ab:CUR.ab,date:WT.date,n:x.n,s:x.s,m:x.m}, function(r) { if (!r || !wtYes(r.ok)) toast((r&&r.msg)||'저장하지 못했습니다.',true); }, function(e){ toast(e.message,true); });
+  }
+  function wtBind() {
+    $('wtdate').onchange=function(){ WT.date=this.value; WT.data=null; wtLoad(); };
+    $('wtmax').onchange=function(){ WT.max=this.value; wtRefreshPreviews(); };
+    [].forEach.call(document.querySelectorAll('.wtrow'),function(row){ var i=+row.getAttribute('data-wti'), score=row.querySelector('.wtscore'), memo=row.querySelector('.wtmemo'); score.oninput=memo.oninput=wtRefreshPreviews; score.onblur=memo.onblur=function(){ wtReadInputs(); if (!WT.data.sent) wtSave(i); }; });
+    $('wtsend').onclick=wtConfirm;
+    [].forEach.call(document.querySelectorAll('.wfix'),function(b){ b.onclick=function(){ wtFixStart(+b.getAttribute('data-fix')); }; });
+  }
+  function wtConfirm() {
+    wtReadInputs(); var rows=wtRows(), list=[], i, why;
+    if (!/^\d+$/.test(String(WT.max)) || +WT.max<1 || +WT.max>1000) return toast('만점은 1부터 1000까지 정수입니다.',true);
+    for(i=0;i<rows.length;i++){ why=wtValidate(rows[i]); if(why) return toast(why,true); if(rows[i].s!=='' || rows[i].m) list.push(wtMessage(rows[i],WT.date,wtAverage(rows))); }
+    if(!list.length) return toast('보낼 점수나 메모가 없습니다.',true);
+    var h='<div class="wtmodal" id="wtmodal"><div class="wtmodalin"><h3>문자 '+list.length+'통을 보낼까요?</h3><p>아래 내용이 학부모 번호로 바로 발송됩니다.</p><ul class="wtlist">';
+    list.forEach(function(t){h+='<li>'+esc(t)+'</li>';}); h+='</ul><div class="wtmodalbuttons"><button class="wtcancel" id="wtcancel">취소</button><button class="wtsend" id="wtok">보내기</button></div></div></div>';
+    document.body.insertAdjacentHTML('beforeend',h); $('wtcancel').onclick=function(){$('wtmodal').remove();}; $('wtok').onclick=function(){ $('wtok').disabled=true; $('wtok').textContent='저장하는 중…';
+      wtSaveAll(0, function (err) {
+        if (err) { $('wtok').disabled=false; $('wtok').textContent='보내기'; return toast(err,true); }
+        $('wtok').textContent='보내는 중…';
+        ask({api:'wt_send',ab:CUR.ab,date:WT.date,max:WT.max,expect:list.length,digest:wtDigest(list)},function(r){$('wtmodal').remove();if(!r||!wtYes(r.ok))return toast((r&&r.msg)||'보내지 못했습니다.',true);toast('문자 '+(r.queued||0)+'통을 보냈어요.'+((r.failed&&r.failed.length)?' 번호 문제 '+r.failed.length+'건은 실장님께 알려요.':''));wtLoad();},
+          function(e){ /* 답이 안 왔을 뿐 서버에서는 보내졌을 수 있습니다. 다시 보내지 않고 상태만 다시 읽습니다 */ $('wtmodal').remove(); toast('답이 늦어요. 보냈는지 다시 확인할게요.',true); wtLoad(); }, {waitMs:120000});
+      });
+    };
+  }
+  function wtSaveAll(i, done) {
+    var rows = wtRows();
+    while (i < rows.length && !document.querySelector('.wtrow[data-wti="'+i+'"]')) i++;
+    if (i >= rows.length) return done('');
+    var x = rows[i];
+    ask({api:'wt_save',ab:CUR.ab,date:WT.date,n:x.n,s:x.s,m:x.m}, function (r) {
+      if (!r || !wtYes(r.ok)) return done((r && r.msg) || (wtCleanName(x.n)+' 저장에 실패했어요.'));
+      wtSaveAll(i + 1, done);
+    }, function (e) { done(e.message); });
+  }
+  function wtFixStart(i) { var row=document.querySelector('.wtrow[data-wti="'+i+'"]'), x=wtRows()[i], inputs=row.querySelectorAll('input'), b=row.querySelector('.wfix'); if(b.textContent==='정정 보내기'){ wtReadInputs();var why=wtValidate(x);if(why)return toast(why,true);ask({api:'wt_fix',ab:CUR.ab,date:WT.date,n:x.n,s:x.s,m:x.m},function(r){if(!r||!wtYes(r.ok))return toast((r&&r.msg)||'정정하지 못했습니다.',true);WT.editing=false;if(r.failed&&r.failed.length)toast(wtCleanName(x.n)+' 학부모 번호 문제로 못 보냈어요. 실장님께 알려요.',true);else toast('문자를 보냈어요.');wtLoad();},function(e){toast(e.message,true);});return;} inputs[0].disabled=inputs[1].disabled=false;b.textContent='정정 보내기';WT.editing=true; }
+  function wtPoll() { clearInterval(WT.timer); WT.ticks=0; WT.timer=setInterval(function(){ if(++WT.ticks>9){clearInterval(WT.timer);return;} if(TAB==='wt' && !WT.editing && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('.wtrow'))) wtLoad(); },20000); }
 
   /* ── 출석부 ─────────────────────────────────────────── */
   function attHtml() {
