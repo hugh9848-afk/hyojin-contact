@@ -360,6 +360,8 @@ var API = window.HYOJIN_API;
     }
     return true;
   }
+  /* 화면에 보일 이름: '원장선생님'은 '이희재T'로 보여 줍니다 (2026-12-13 실장님 요청) */
+  function whoLabel(w) { w = w || ''; return w === '원장선생님' ? '이희재T' : w; }
   function findClass(r, ab) {
     var cs = (r && r.classes) || [];
     for (var i = 0; i < cs.length; i++) if (cs[i].ab === ab) return cs[i];
@@ -374,7 +376,7 @@ var API = window.HYOJIN_API;
       var cached = JSON.parse(localStorage.getItem(RKEY) || 'null');
       if (cached && cached.classes) {
         ROSTER = cached;
-        $('who').textContent = cached.who || '';
+        $('who').textContent = whoLabel(cached.who);
         showList();
       }
     } catch (e) {}
@@ -385,7 +387,7 @@ var API = window.HYOJIN_API;
       var 캐시로열어둠 = isLeanRoster(ROSTER);
       ROSTER = r;
       saveRosterLean(r);
-      $('who').textContent = r.who || '';
+      $('who').textContent = whoLabel(r.who);
       if (TAB === 'list') {
         showList();
       } else if (CUR) {
