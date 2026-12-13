@@ -658,7 +658,7 @@ var API = window.HYOJIN_API;
   }
   function wtMessage(x, d, avg) {
     if ((x.s === '' || x.s == null) && !x.m) return '';   // 점수도 메모도 없으면 문자를 보내지 않습니다
-    var p = d.split('-'), base = wtCleanName(x.n) + ' ' + (+p[1]) + '/' + (+p[2]);
+    var p = d.split('-'), base = ((WT.data && WT.data.tag) || '') + wtCleanName(x.n) + ' ' + (+p[1]) + '/' + (+p[2]);
     if (x.s !== '' && x.s != null) base += ' 단어시험 ' + x.s + '/' + WT.max + (avg ? '(평균:' + avg + ')' : '');
     return base + (x.m ? ' ' + x.m : '');
   }
